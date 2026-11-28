@@ -51,6 +51,8 @@ internal static class SwarmBanPatch
         }
         for (int i = removed.Count - 1; i >= 0; i--) source.RemoveAt(removed[i].Index);
         __state = removed;
+        foreach (var item in removed)
+            RunProfileTracker.Intervention("Bans " + (threatLevel.IsFinalWave ? "waves" : "foes"), item.Swarm.CharacterId);
         MelonLogger.Msg($"[Toolkit Bans] Excluded {removed.Count} {(threatLevel.IsFinalWave ? "wave" : "foe")} candidates from native selection.");
     }
 

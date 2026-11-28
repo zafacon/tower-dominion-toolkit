@@ -97,9 +97,9 @@ internal sealed class GameCatalogAdapter : ICommandCatalogSource
                 else if (data.TryCast<SkillData>() is { } skill)
                 {
                     string name = Localize(skill.TitleLocString, skill.UniqueID);
-                    Add(groups, "doctrines", skill.UniqueID, name);
+                    Add(groups, "doctrines", skill.UniqueID, name, new[] { skill.name });
                     if (skill.SkillType == SkillType.Regular && skill.ExpertCost > 0)
-                        Add(groups, "frontiers", skill.UniqueID, name);
+                        Add(groups, "frontiers", skill.UniqueID, name, new[] { skill.name });
                 }
             }
 

@@ -4,6 +4,8 @@ using Il2CppNvizzio.Game.GamePlay.Zones;
 using Il2CppNvizzio.Game.GamePlay.Zones.Coordinates;
 using Il2CppNvizzio.Game.Services;
 using TowerDominion.Toolkit.Rng;
+using TowerDominion.Toolkit.Model;
+using UnityEngine;
 
 namespace TowerDominion.Toolkit.Game;
 
@@ -17,21 +19,40 @@ internal static class CorrectiveNeutralPlacement
     internal static int? OrientationIndex;
     internal static TileBasement? CommittedTile;
     internal static GlobalizedTilePos? CommitWorldCell;
+    private static IntPtr committedBasement;
     internal static int PositionComponent;
     internal static bool IdentityReturnedToNative;
     internal static bool PositionNeedsReroll = true;
     internal static float? ExistenceRoll;
     [ThreadStatic] internal static int ExistenceNativeDepth;
     [ThreadStatic] internal static int NativeSpawnDepth;
+    private static float nextPersistenceCheck;
+    private static string? observedSaveHash;
+    private static bool persistencePending;
 
     internal static bool IsActive =>
         Opportunity is not null &&
         ToolkitMod.CorrectiveRng?.Phase == CorrectiveRngLifecyclePhase.Attached;
 
+    internal static bool IsCommitted => IsActive && committedBasement != IntPtr.Zero && CommitWorldCell is not null;
+    internal static bool HasValidatedTile => IsCommitted && CommittedTile != null;
+    internal static void FallBackToNative(string reason)
+    {
+        MelonLogger.Warning($"[Toolkit RNG] Neutral placement fallback to native: {reason}");
+        RunProfileTracker.Intervention("Corrective RNG fallback", reason);
+        Complete();
+        NeutralPreviewProbe.Pending = null;
+        NeutralPreviewProbe.DestroyVisualPreview();
+        RequestPersistence();
+    }
+
+    internal static bool MatchesCommit(ZoneBasement basement) =>
+        IsCommitted && basement.Pointer == committedBasement;
+
     internal static void BeginOrRefresh(ZoneBasement basement)
     {
         CorrectiveRngLifecycle? lifecycle = ToolkitMod.CorrectiveRng;
-        if (lifecycle is null || lifecycle.Phase == CorrectiveRngLifecyclePhase.Detached)
+        if (lifecycle is null || lifecycle.ActivationBlocked || lifecycle.Phase == CorrectiveRngLifecyclePhase.Detached)
             return;
 
         var rules = ToolkitMod.SavedGameplayRules;
@@ -57,6 +78,10 @@ internal static class CorrectiveNeutralPlacement
             exists = manager != null && manager.currentNeutralOdds > ExistenceRoll.Value;
         }
 
+        // A negative existence decision still consumes corrective RNG.
+        if (lifecycle.CorrectiveRequested)
+            RequestPersistence();
+
         if (!exists || run is null)
         {
             Opportunity = null;
@@ -64,16 +89,14 @@ internal static class CorrectiveNeutralPlacement
             return;
         }
 
-        var persistence = new CorrectiveRngPersistenceCoordinator(
-            lifecycle, new FileCorrectiveRngPersistenceStore());
-        CorrectiveRngPersistencePaths paths = CorrectiveRngGamePersistencePaths.Resolve();
-        if (!persistence.IsCorrectiveRequired(paths))
-            persistence.Activate(paths);
-
+        // A new preview can be attached during native registration of the
+        // preceding opportunity. Do not mutate its committed decision.
+        if (Opportunity?.IsCommitted == true) return;
         Opportunity ??= new NeutralPlacementOpportunity(run.Manager);
 
         NeutralPositionDecision position;
-        if (PositionNeedsReroll || Opportunity.CurrentPosition is not NeutralPositionDecision currentPosition)
+        if (PositionNeedsReroll || Opportunity.CurrentPosition is not NeutralPositionDecision currentPosition ||
+            !NeutralPreviewProbe.IsIntrinsicLocalCellValid(basement, currentPosition.XOffset, currentPosition.YOffset))
         {
             position = Opportunity.RecomputePosition(
                 (x, y) => NeutralPreviewProbe.IsIntrinsicLocalCellValid(basement, x, y));
@@ -105,13 +128,17 @@ internal static class CorrectiveNeutralPlacement
             eligible[IdentityIndex.Value],
             0);
 
-        persistence.PersistAfterNativeSave(paths);
+        RequestPersistence();
     }
 
-    internal static void PrepareCommit()
+    internal static void PrepareCommit(ZoneBasement basement)
     {
         if (!IsActive || Opportunity is null)
             return;
+
+        if (PlacementBasement == null || PlacementBasement.Pointer != basement.Pointer)
+            return;
+        if (IsCommitted) return;
 
         List<string> eligible = BuildEligible();
         NeutralPlacementDecision decision = Opportunity.Commit(eligible.Count);
@@ -123,15 +150,18 @@ internal static class CorrectiveNeutralPlacement
         if (PlacementBasement is null)
             throw new InvalidOperationException("Corrective neutral commit has no placement basement");
 
+        RequestPersistence();
         PositionComponent = 0;
         IdentityReturnedToNative = false;
         CommittedTile = null;
         CommitWorldCell = null;
+        committedBasement = IntPtr.Zero;
     }
 
-    internal static void LatchCommitWorldCell()
+    internal static void LatchCommitWorldCell(ZoneBasement basement)
     {
-        if (!IsActive || PositionX is not int x || PositionY is not int y || PlacementBasement is null)
+        if (!IsActive || PositionX is not int x || PositionY is not int y || PlacementBasement is null ||
+            PlacementBasement.Pointer != basement.Pointer || IsCommitted)
             return;
 
         Zone? preview = NeutralPreviewProbe.CurrentPreview;
@@ -139,13 +169,14 @@ internal static class CorrectiveNeutralPlacement
             throw new InvalidOperationException("Corrective neutral preview is unavailable at commit latch");
 
         CommitWorldCell = NeutralPreviewProbe.LocalPreviewToGlobal(preview, x, y);
+        committedBasement = basement.Pointer;
         MelonLogger.Msg(
             $"[Toolkit RNG] Neutral commit cell latched local=({x},{y}) angle={preview.Angle:F0} global=({CommitWorldCell.X},{CommitWorldCell.Y}).");
     }
 
     internal static void CaptureCommittedTile(ZoneBasement basement)
     {
-        if (!IsActive || PositionX is not int x || PositionY is not int y)
+        if (!MatchesCommit(basement) || PositionX is not int x || PositionY is not int y)
             return;
 
         Zone? zone = basement.Zone;
@@ -159,7 +190,7 @@ internal static class CorrectiveNeutralPlacement
         if (tile is null)
             throw new InvalidOperationException(
                 $"Corrective neutral committed local tile ({x},{y}) did not resolve at global ({global.X},{global.Y})");
-        if (!tile.IsFree || tile.TileHeight <= 0)
+        if (!IsValidRegisteredTile(tile))
             throw new InvalidOperationException(
                 $"Corrective neutral committed global tile ({global.X},{global.Y}) is invalid: free={tile.IsFree} height={tile.TileHeight}");
 
@@ -168,34 +199,26 @@ internal static class CorrectiveNeutralPlacement
             $"[Toolkit RNG] Neutral tile captured local=({x},{y}) angle={zone.Angle:F0} global=({global.X},{global.Y}) world=({tile.Transform.position.x:F2},{tile.Transform.position.y:F2},{tile.Transform.position.z:F2}).");
     }
 
-    internal static TileBasement ResolveCommittedTile()
+    internal static bool IsValidRegisteredTile(TileBasement? tile)
     {
-        if (!IsActive || PositionX is not int x || PositionY is not int y)
-            throw new InvalidOperationException("Corrective neutral position is incomplete at native spawn yield");
-
-        if (CommittedTile is not null)
-            return CommittedTile;
-
-        if (PlacementBasement is null)
-            throw new InvalidOperationException("Corrective neutral placement basement is unavailable");
-
-        Zone? zone = PlacementBasement.Zone;
-        if (zone is null)
-            throw new InvalidOperationException("Corrective neutral placement basement has no committed zone");
-
-        GlobalizedTilePos global = NeutralPreviewProbe.LocalPreviewToGlobal(zone, x, y);
+        if (tile == null || !tile.IsFree || tile.TileHeight <= 0) return false;
+        var pos = tile.GlobalizedTilePos;
         var manager = Il2CppNvizzio.Core.Singleton.MonoSingleton<ZoneManager>.Instance;
-        TileBasement? tile = manager?.GetTileBasementByGlobalizedTilePos(global);
-        if (tile is null)
-            throw new InvalidOperationException(
-                $"Corrective neutral local tile ({x},{y}) did not resolve at global ({global.X},{global.Y})");
-        if (!tile.IsFree || tile.TileHeight <= 0)
-            throw new InvalidOperationException(
-                $"Corrective neutral global tile ({global.X},{global.Y}) is invalid: free={tile.IsFree} height={tile.TileHeight}");
+        if (pos == null || manager == null) return false;
+        // Native validity requires at least one free, raised orthogonal neighbor.
+        foreach (var (dx, dy) in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) })
+        {
+            var neighbor = manager.GetTileBasementByGlobalizedTilePos(new GlobalizedTilePos(pos.X + dx, pos.Y + dy));
+            if (neighbor != null && neighbor.IsFree && neighbor.TileHeight > 0) return true;
+        }
+        return false;
+    }
 
-        MelonLogger.Msg(
-            $"[Toolkit RNG] Neutral tile resolve local=({x},{y}) angle={zone.Angle:F0} global=({global.X},{global.Y}) world=({tile.Transform.position.x:F2},{tile.Transform.position.y:F2},{tile.Transform.position.z:F2}).");
-        return tile;
+    internal static TileBasement? ResolveCommittedTile()
+    {
+        // Never replace the native selected tile with an invalid prediction.
+        if (!HasValidatedTile || !IsValidRegisteredTile(CommittedTile)) return null;
+        return CommittedTile;
     }
 
     internal static void Complete()
@@ -205,41 +228,59 @@ internal static class CorrectiveNeutralPlacement
         PlacementBasement = null;
         CommittedTile = null;
         CommitWorldCell = null;
+        committedBasement = IntPtr.Zero;
         PositionComponent = 0;
         IdentityReturnedToNative = false;
         ExistenceRoll = null;
         PositionNeedsReroll = true;
     }
 
+    internal static void RequestPersistence() => persistencePending = true;
+
+    internal static void ResetPersistence()
+    {
+        persistencePending = false;
+        observedSaveHash = null;
+        nextPersistenceCheck = 0;
+    }
+
     internal static void RefreshPersistenceIfNeeded()
     {
         CorrectiveRngLifecycle? lifecycle = ToolkitMod.CorrectiveRng;
-        if (lifecycle is null || lifecycle.Phase != CorrectiveRngLifecyclePhase.Attached)
+        if (lifecycle is null || lifecycle.ActivationBlocked || lifecycle.Phase != CorrectiveRngLifecyclePhase.Attached ||
+            !lifecycle.CorrectiveRequested || Time.unscaledTime < nextPersistenceCheck)
             return;
 
+        nextPersistenceCheck = Time.unscaledTime + .5f;
         try
         {
-            var coordinator = new CorrectiveRngPersistenceCoordinator(
-                lifecycle, new FileCorrectiveRngPersistenceStore());
-            CorrectiveRngPersistencePaths paths = CorrectiveRngGamePersistencePaths.Resolve();
-            if (!coordinator.IsCorrectiveRequired(paths))
-                return;
-
-            if (!File.Exists(paths.NativeSavePath) || !File.Exists(paths.SidecarPath))
-                return;
-
+            var paths = CorrectiveRngGamePersistencePaths.Resolve();
+            if (!File.Exists(paths.NativeSavePath)) return;
             byte[] native = File.ReadAllBytes(paths.NativeSavePath);
-            CorrectiveRngSidecar sidecar = CorrectiveRngSidecarCodec.Deserialize(File.ReadAllText(paths.SidecarPath));
-            string currentHash = CorrectiveRngSidecarCodec.ComputeSha256(native);
-            if (string.Equals(sidecar.NativeSaveSha256, currentHash, StringComparison.OrdinalIgnoreCase))
+            // Do not associate a snapshot with an incomplete or foreign save.
+            var association = NativeSaveAssociation.Read(native);
+            if (association == null || association.Seed != lifecycle.EncodedGameId) return;
+            string hash = CorrectiveRngSidecarCodec.ComputeSha256(native);
+            if (hash != observedSaveHash)
+            {
+                observedSaveHash = hash;
                 return;
+            }
+
+            var coordinator = new CorrectiveRngPersistenceCoordinator(lifecycle, new FileCorrectiveRngPersistenceStore());
+            if (!persistencePending && File.Exists(paths.SidecarPath) && coordinator.IsCorrectiveRequired(paths))
+            {
+                var sidecar = CorrectiveRngSidecarCodec.Deserialize(File.ReadAllText(paths.SidecarPath));
+                if (sidecar.NativeSaveSha256 == hash && sidecar.EncodedGameId == lifecycle.EncodedGameId) return;
+            }
 
             coordinator.PersistAfterNativeSave(paths);
-            MelonLogger.Msg("[Toolkit RNG] Corrective RNG sidecar refreshed for changed native Progress.gd generation.");
+            persistencePending = false;
+            MelonLogger.Msg($"[Toolkit RNG] Corrective RNG checkpoint persisted: seed={association.Seed} round={association.Round}");
         }
         catch (Exception ex)
         {
-            MelonLogger.Error($"[Toolkit RNG] Corrective RNG persistence refresh failed: {ex}");
+            MelonLogger.Warning($"[Toolkit RNG] Corrective RNG persistence refresh failed: {ex.Message}");
         }
     }
 

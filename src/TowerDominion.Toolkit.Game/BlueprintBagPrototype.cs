@@ -13,10 +13,12 @@ internal static class BlueprintBagPrototype
     private sealed record Hidden(BlueprintUI Card, CanvasGroup Group, float Alpha, bool Interactable, bool Raycasts);
     private static readonly Dictionary<string, Hidden> Stored = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string[] FeatureIds = { "blueprint-bag" };
+    private static readonly string[] FeatureIds = { "blueprint-bag", "foe-stats" };
     private static BlueprintBagPersistence? persistence;
     private static readonly HashSet<string> Pending = new(StringComparer.OrdinalIgnoreCase);
     private static bool runReady;
+    private static float nextRestore, nextSaveCheck;
+    private static float restoreDeadline;
     internal static void Initialize(string directory)
     {
         try
@@ -26,7 +28,9 @@ internal static class BlueprintBagPrototype
         }
         catch (Exception ex) { MelonLogger.Warning($"[Blueprint Bag] Configuration unavailable: {ex.Message}"); }
     }
+    internal static string[] StoredIds() => Stored.Keys.Concat(Pending).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private static bool Enabled => persistence?.Enabled == true;
+    internal static bool ProfileEnabled => Enabled && Compatible;
     internal static void Begin(bool loaded)
     {
         Reset();
@@ -35,6 +39,8 @@ internal static class BlueprintBagPrototype
             if (loaded && Enabled) Pending.UnionWith(persistence!.Load());
             else if (!loaded) persistence?.Clear();
             runReady = true;
+            restoreDeadline = 0; nextRestore = 0; nextSaveCheck = 0;
+            MelonLogger.Msg($"[Blueprint Bag] begin loaded={loaded} pending={Pending.Count}");
         }
         catch (Exception ex) { runReady = true; MelonLogger.Warning($"[Blueprint Bag] Restore unavailable: {ex.Message}"); }
     }
@@ -46,21 +52,39 @@ internal static class BlueprintBagPrototype
     }
     internal static void Update()
     {
-        if (Pending.Count == 0 || !Enabled) return;
+        if (!runReady || !Enabled || Hand == null) return;
+        float now = Time.unscaledTime;
+        if (now >= nextSaveCheck)
+        {
+            nextSaveCheck = now + .5f;
+            try { if (persistence?.NativeChanged == true) Persist(); }
+            catch (Exception ex) { MelonLogger.Warning($"[Blueprint Bag] Save check: {ex.Message}"); }
+        }
+        if (Pending.Count == 0 || now < nextRestore) return;
+        nextRestore = now + .25f;
         try
         {
             var hand = Hand;
-            if (hand == null || hand.InputFrozen || hand.selectedBlueprint != null || hand.layout == null) return;
+            if (hand == null || hand.InputFrozen || hand.selectedBlueprint != null || hand.layout == null)
+            { restoreDeadline = 0; return; }
             if (!Compatible) { Pending.Clear(); Persist(); return; }
+            if (restoreDeadline == 0) restoreDeadline = now + 10f;
             var cards = Cards();
+            bool changed = false;
             foreach (var id in Pending.ToArray())
             {
-                if (cards.ContainsKey(id)) Transfer(id, true);
-                Pending.Remove(id);
+                if (!cards.ContainsKey(id)) continue;
+                try { Transfer(id, true); Pending.Remove(id); changed = true; }
+                catch (Exception) { /* Native animation/layout may still be initializing. */ }
             }
-            Persist();
+            if (Pending.Count > 0 && now >= restoreDeadline)
+            {
+                MelonLogger.Warning($"[Blueprint Bag] {Pending.Count} stored IDs unavailable after restoration window.");
+                Pending.Clear(); changed = true;
+            }
+            if (changed) Persist();
         }
-        catch (Exception ex) { Pending.Clear(); MelonLogger.Warning($"[Blueprint Bag] Restore failed: {ex.Message}"); }
+        catch (Exception ex) { MelonLogger.Warning($"[Blueprint Bag] Restore retry: {ex.Message}"); }
     }
 
     private static BlueprintHand? Hand => ToolkitMod.SavedChallenges?.RunActive == true
@@ -114,12 +138,18 @@ internal static class BlueprintBagPrototype
         grammar.RegisterDomain(new("qol", "Quality of life features"));
         grammar.Register(new("list", "qol", "List quality of life features", Array.Empty<ArgumentDefinition>(),
             Handler: _ => CommandOutcome.Ok($"blueprint-bag: {(Enabled ? "enabled" : "disabled")}" +
-                (Enabled && !Compatible ? " (inactive: Forced Deployment)" : ""))));
+                (Enabled && !Compatible ? " (inactive: Forced Deployment)" : "") +
+                $"\nfoe-stats: {(FoeStatsOverlay.Enabled ? "enabled" : "disabled")}")));
         foreach (bool enable in new[] { true, false })
             grammar.Register(new(enable ? "enable" : "disable", "qol", "Toggle quality of life feature",
                 new[] { new ArgumentDefinition("id", "Feature ID", Completion: ArgumentCompletion.Literal,
-                    AllowedValues: FeatureIds) }, Handler: _ => Execute(() =>
+                    AllowedValues: FeatureIds) }, Handler: i => Execute(() =>
                 {
+                    if (i.Arguments[0].Equals("foe-stats", StringComparison.OrdinalIgnoreCase))
+                    {
+                        FoeStatsOverlay.SetEnabled(enable);
+                        return $"Foe Stats {(enable ? "enabled" : "disabled")}.";
+                    }
                     if (persistence == null) throw new InvalidOperationException("QoL settings unavailable.");
                     if (enable && !Compatible) throw new InvalidOperationException("Incompatible with Forced Deployment.");
                     if (!enable)
@@ -285,6 +315,8 @@ internal static class BlueprintBagNewRunPatch
         }
         BlueprintBagPanel.RemovePreviousControls(__instance.layout?.transform);
         BlueprintBagPrototype.Begin(false);
+        FoeWaveLedger.Begin(false);
+        RunProfileTracker.Begin(false);
     }
 }
 
@@ -295,6 +327,8 @@ internal static class BlueprintBagLoadPatch
     {
         BlueprintBagPanel.RemovePreviousControls(__instance.layout?.transform);
         BlueprintBagPrototype.Begin(true);
+        FoeWaveLedger.Begin(true);
+        RunProfileTracker.Begin(true);
     }
 }
 
@@ -303,6 +337,6 @@ internal static class BlueprintBagSavePatch
 {
     private static void Postfix(string __1)
     {
-        if (string.Equals(__1, "Progress.gd", StringComparison.OrdinalIgnoreCase)) BlueprintBagPrototype.Persist();
+        if (string.Equals(__1, "Progress.gd", StringComparison.OrdinalIgnoreCase)) { BlueprintBagPrototype.Persist(); FoeWaveLedger.Persist(); RunProfileTracker.Persist(); }
     }
 }

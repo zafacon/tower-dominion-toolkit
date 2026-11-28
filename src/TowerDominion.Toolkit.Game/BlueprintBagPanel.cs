@@ -44,13 +44,17 @@ internal sealed class BlueprintBagPanel
     private string signature = "";
     private bool open;
     private float nextRefresh;
+    private int styleRevision = -1;
+    private Image? bagFace, panelFace, closeFace, closeIcon;
+    private TextMeshProUGUI? titleLabel, closeFallback;
+    private RectTransform? attachedAnchor;
 
     internal void Update(bool consoleOpen)
     {
         if (ChallengeHudOverlay.TeardownStarted || ToolkitMod.SavedChallenges?.RunActive != true)
         {
             button = null; panel = null; content = null; counter = null; empty = null; scroll = null; scrollbar = null; wheelPanel = null;
-            cells.Clear(); signature = ""; open = false; nextRefresh = 0;
+            cells.Clear(); signature = ""; open = false; nextRefresh = 0; styleRevision = -1; attachedAnchor = null;
             return;
         }
         if (Time.unscaledTime < nextRefresh) return;
@@ -68,7 +72,15 @@ internal sealed class BlueprintBagPanel
             }
             var anchor = hand!.layout?.GetComponent<RectTransform>();
             if (anchor == null || !anchor.gameObject.activeInHierarchy) return;
-            if (button == null || panel == null) Create(anchor);
+            NativeUiStyle.Refresh();
+            if (button == null || panel == null || attachedAnchor == null || attachedAnchor.Pointer != anchor.Pointer)
+            {
+                if (button != null) UnityEngine.Object.Destroy(button.gameObject);
+                if (panel != null) UnityEngine.Object.Destroy(panel.gameObject);
+                cells.Clear();
+                Create(anchor);
+            }
+            ApplyStyle();
             if (button == null || panel == null || counter == null) return;
             button.gameObject.SetActive(true);
             var cards = BlueprintBagPrototype.DisplayCards();
@@ -85,66 +97,45 @@ internal sealed class BlueprintBagPanel
 
     private void Create(RectTransform anchor)
     {
-        Image? nativeClose = null;
-        foreach (var candidate in Resources.FindObjectsOfTypeAll<Image>())
-        {
-            if (candidate == null || candidate.sprite?.name != "button_8" || candidate.name != "Close" ||
-                candidate.transform.parent?.name != "Header" || candidate.transform.parent?.parent?.name != "Panel") continue;
-            nativeClose = candidate;
-            break;
-        }
-        TMP_FontAsset? headingFont = null;
-        foreach (var font in Resources.FindObjectsOfTypeAll<TMP_FontAsset>())
-        {
-            if (font == null || font.name != "BebasNeue-Regular SDF") continue;
-            headingFont = font;
-            break;
-        }
+        attachedAnchor = anchor;
+        styleRevision = -1;
         button = Rect(anchor, "ToolkitBlueprintBagButton", new Vector2(1, 1), new Vector2(1, 1),
             new Vector2(1, 0), new Vector2(-64, 12), new Vector2(180, 64));
         button.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
         var face = button.gameObject.AddComponent<Image>();
-        StyleButton(face, nativeClose);
+        bagFace = face;
+        NativeUiStyle.ApplyButton(face);
         var control = button.gameObject.AddComponent<Button>();
         control.targetGraphic = face;
         control.onClick.AddListener((UnityAction)(() => { open = !open; }));
         counter = Label(button, "Count", "BAG  0", 38, Vector2.zero, Vector2.one, Color.black);
-        Heading(counter, headingFont);
+        NativeUiStyle.ApplyHeading(counter);
 
         panel = Rect(anchor, "ToolkitBlueprintBagPanel", new Vector2(1, 1), new Vector2(1, 1),
             new Vector2(1, 0), new Vector2(-64, 88), new Vector2(1070, 740));
         panel.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
         var background = panel.gameObject.AddComponent<Image>();
         background.color = new Color(.078f, .078f, .078f, 1);
-        foreach (var candidate in Resources.FindObjectsOfTypeAll<Image>())
-        {
-            if (candidate == null || candidate.sprite?.name != "border_32" || candidate.name != "Background") continue;
-            background.sprite = candidate.sprite;
-            background.type = candidate.type;
-            background.pixelsPerUnitMultiplier = candidate.pixelsPerUnitMultiplier;
-            break;
-        }
+        panelFace = background;
+        NativeUiStyle.ApplyPanel(background);
         var title = Label(panel, "Title", "BLUEPRINT BAG", 48, new Vector2(.04f, .88f), new Vector2(.84f, .99f), Color.white);
         title.alignment = TextAlignmentOptions.MidlineLeft;
-        Heading(title, headingFont);
+        titleLabel = title;
+        NativeUiStyle.ApplyHeading(title);
         var close = Rect(panel, "Close", Vector2.one, Vector2.one, Vector2.one,
             new Vector2(-20, -16), new Vector2(90, 64));
         var closeImage = close.gameObject.AddComponent<Image>();
-        StyleButton(closeImage, nativeClose);
+        closeFace = closeImage;
+        NativeUiStyle.ApplyButton(closeImage);
         var closeButton = close.gameObject.AddComponent<Button>();
         closeButton.targetGraphic = closeImage;
         closeButton.onClick.AddListener((UnityAction)(() => { open = false; }));
-        var nativeIcon = nativeClose?.transform.Find("Icon")?.GetComponent<Image>();
-        if (nativeIcon != null && nativeIcon.sprite != null)
-        {
-            var center = new Vector2(.5f, .5f);
-            var icon = Rect(close, "Icon", center, center, center, Vector2.zero, new Vector2(48, 48)).gameObject.AddComponent<Image>();
-            icon.sprite = nativeIcon.sprite;
-            icon.color = Color.black;
-            icon.preserveAspect = true;
-            icon.raycastTarget = false;
-        }
-        else Label(close, "X", "×", 38, Vector2.zero, Vector2.one, Color.black);
+        var center = new Vector2(.5f, .5f);
+        closeIcon = Rect(close, "Icon", center, center, center, Vector2.zero, new Vector2(48, 48)).gameObject.AddComponent<Image>();
+        closeIcon.color = Color.black;
+        closeIcon.preserveAspect = true;
+        closeIcon.raycastTarget = false;
+        closeFallback = Label(close, "X", "×", 38, Vector2.zero, Vector2.one, Color.black);
 
         var viewport = Rect(panel, "Viewport", new Vector2(.035f, .035f), new Vector2(.965f, .87f),
             new Vector2(.5f, .5f), Vector2.zero, Vector2.zero);
@@ -178,7 +169,7 @@ internal sealed class BlueprintBagPanel
         scrollbar.interactable = false;
         wheelPanel = panel;
         empty = Label(viewport, "Empty", "No stored blueprints", 30, Vector2.zero, Vector2.one, Color.white);
-        Heading(empty, headingFont);
+        NativeUiStyle.ApplyHeading(empty);
         panel.gameObject.SetActive(false);
         signature = "";
         MelonLogger.Msg($"[Blueprint Bag UI] attached to {anchor.name}, size={anchor.rect.size}");
@@ -187,7 +178,7 @@ internal sealed class BlueprintBagPanel
     private void Refresh(IReadOnlyList<BlueprintBagPrototype.DisplayCard> cards)
     {
         if (content == null || empty == null || scroll == null) return;
-        string next = string.Join("|", cards.Select(c => $"{c.Id}:{c.Count}:{c.Cost}"));
+        string next = string.Join("|", cards.Select(c => $"{c.Id}:{c.Count}:{c.Cost}:{VisualKey(c.Art)}:{VisualKey(c.Background)}:{VisualKey(c.Badge)}:{VisualKey(c.Mask)}:{VisualKey(c.Outline)}:{VisualKey(c.Shadow)}:{(c.Font == null ? 0 : c.Font.GetInstanceID())}"));
         if (signature == next && cells.Count == cards.Count)
         {
             empty.gameObject.SetActive(cards.Count == 0);
@@ -237,19 +228,29 @@ internal sealed class BlueprintBagPanel
         scroll.verticalNormalizedPosition = cards.Count == 0 || float.IsNaN(position) ? 1f : Mathf.Clamp01(position);
     }
 
-    private static void StyleButton(Image image, Image? native)
+    private void ApplyStyle()
     {
-        image.color = Color.white;
-        if (native == null) return;
-        image.sprite = native.sprite;
-        image.type = native.type;
-        image.pixelsPerUnitMultiplier = native.pixelsPerUnitMultiplier;
+        if (styleRevision == NativeUiStyle.Revision) return;
+        styleRevision = NativeUiStyle.Revision;
+        if (bagFace != null) NativeUiStyle.ApplyButton(bagFace);
+        if (closeFace != null) NativeUiStyle.ApplyButton(closeFace);
+        if (panelFace != null) NativeUiStyle.ApplyPanel(panelFace);
+        foreach (var label in new[] { counter, titleLabel, empty })
+            if (label != null) NativeUiStyle.ApplyHeading(label);
+        if (closeIcon != null)
+        {
+            closeIcon.sprite = NativeUiStyle.CloseIcon;
+            closeIcon.gameObject.SetActive(NativeUiStyle.CloseIcon != null);
+        }
+        if (closeFallback != null) closeFallback.gameObject.SetActive(NativeUiStyle.CloseIcon == null);
+        signature = "";
     }
 
-    private static void Heading(TextMeshProUGUI text, TMP_FontAsset? font)
+    private static string VisualKey(Image? image)
     {
-        if (font != null) text.font = font;
-        text.fontStyle = FontStyles.Bold | FontStyles.Italic;
+        if (image == null) return "-";
+        var rect = image.rectTransform;
+        return $"{(image.sprite == null ? 0 : image.sprite.GetInstanceID())},{(image.overrideSprite == null ? 0 : image.overrideSprite.GetInstanceID())},{(image.material == null ? 0 : image.material.GetInstanceID())},{rect.rect.size},{rect.localScale},{rect.anchoredPosition},{image.type}";
     }
 
     private static Image Layer(Transform parent, string name, Image? source, float width, float height,

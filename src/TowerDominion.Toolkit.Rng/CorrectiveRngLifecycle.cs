@@ -27,6 +27,10 @@ public sealed class CorrectiveRngLifecycle
     public int? NativeSeed { get; private set; }
 
     public CorrectiveRngRunState? Current => _session.Current;
+    public bool ActivationBlocked { get; private set; }
+    public bool CorrectiveRequested { get; private set; }
+
+    public void BlockActivation() => ActivationBlocked = true;
 
     public void ObserveRoot(string encodedGameId, int nativeSeed)
     {
@@ -37,6 +41,8 @@ public sealed class CorrectiveRngLifecycle
         EncodedGameId = encodedGameId;
         NativeSeed = nativeSeed;
         Phase = CorrectiveRngLifecyclePhase.RootObserved;
+        ActivationBlocked = false;
+        CorrectiveRequested = false;
     }
 
     public CorrectiveRngRunState AttachLegacy()
@@ -51,6 +57,7 @@ public sealed class CorrectiveRngLifecycle
     {
         int seed = RequireObservedSeed();
         CorrectiveRngRunState run = _session.StartNew(seed);
+        CorrectiveRequested = true;
         Phase = CorrectiveRngLifecyclePhase.Attached;
         return run;
     }
@@ -62,8 +69,13 @@ public sealed class CorrectiveRngLifecycle
     /// </summary>
     public CorrectiveRngRunState ActivateCorrective()
     {
+        if (ActivationBlocked)
+            throw new InvalidOperationException("Corrective RNG restoration was blocked.");
         if (Phase == CorrectiveRngLifecyclePhase.Attached && Current is not null)
+        {
+            CorrectiveRequested = true;
             return Current;
+        }
 
         return StartCorrective();
     }
@@ -73,6 +85,7 @@ public sealed class CorrectiveRngLifecycle
         ArgumentNullException.ThrowIfNull(snapshot);
         int seed = RequireObservedSeed();
         CorrectiveRngRunState run = _session.Restore(seed, snapshot);
+        CorrectiveRequested = true;
         Phase = CorrectiveRngLifecyclePhase.Attached;
         return run;
     }
@@ -83,8 +96,11 @@ public sealed class CorrectiveRngLifecycle
         EncodedGameId = null;
         NativeSeed = null;
         Phase = CorrectiveRngLifecyclePhase.Detached;
+        ActivationBlocked = false;
+        CorrectiveRequested = false;
     }
 
     private int RequireObservedSeed() =>
-        NativeSeed ?? throw new InvalidOperationException("A native run root must be observed before corrective RNG can attach.");
+        !ActivationBlocked && NativeSeed is int seed ? seed :
+            throw new InvalidOperationException("A valid, unblocked native run root must be observed before corrective RNG can attach.");
 }

@@ -119,7 +119,11 @@ internal static class SwarmPinPatch
                         selected.Insert(replacementIndex, displaced);
                         MelonLogger.Warning($"[Toolkit Pins] Rolled back unexpected choice count for {id}.");
                     }
-                    else MelonLogger.Msg($"[Toolkit Pins] Included {domain} encounter {id} in native choice slots.");
+                    else
+                    {
+                        RunProfileTracker.Intervention("Pins " + domain, id + " -> replaced " + displaced.CharacterId);
+                        MelonLogger.Msg($"[Toolkit Pins] Included {domain} encounter {id} in native choice slots.");
+                    }
                 }
             }
         }

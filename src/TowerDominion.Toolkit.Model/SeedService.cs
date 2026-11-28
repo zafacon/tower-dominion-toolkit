@@ -3,6 +3,8 @@ namespace TowerDominion.Toolkit.Model;
 /// <summary>Coordinates seed intent and runtime confirmation at seed generation time.</summary>
 public sealed class SeedService : ISeedService
 {
+    private readonly Func<string, string?>? validate;
+    public SeedService(Func<string, string?>? validate = null) => this.validate = validate;
     private string? pendingSeed;
     private ModelOperation? pendingOperation;
     private ModelOperation? awaitingVerification;
@@ -34,6 +36,13 @@ public sealed class SeedService : ISeedService
         if (string.IsNullOrWhiteSpace(seed))
         {
             operation.Reject("Seed must not be empty.");
+            return operation;
+        }
+
+        string? validation = validate?.Invoke(seed);
+        if (validation != null)
+        {
+            operation.Reject(validation);
             return operation;
         }
 

@@ -39,6 +39,9 @@ internal static class BlueprintBanPatch
                 BlueprintData? candidate = __instance.GetRandomBlueprintData();
                 if (candidate == null || BlueprintBanGuard.IsBanned(candidate.UniqueID)) continue;
                 __result = candidate;
+                RunProfileTracker.Intervention(
+                    ToolkitMod.SavedBans?.IsBanned("blueprints", rejected) == true ? "Bans blueprints" : "Restrictions blueprints",
+                    rejected + " -> " + candidate.UniqueID);
                 MelonLogger.Msg($"[Toolkit Bans] Replaced blueprint {rejected} with {candidate.UniqueID}.");
                 return;
             }
@@ -69,6 +72,9 @@ internal static class DoctrineBanPatch
                 SkillData? candidate = __instance.GetRandomDoctrineData(skillRequested);
                 if (candidate == null || IsBanned(candidate.UniqueID)) continue;
                 __result = candidate;
+                RunProfileTracker.Intervention(
+                    ToolkitMod.SavedBans?.IsBanned("doctrines", rejected) == true ? "Bans doctrines" : "Restrictions doctrines",
+                    rejected + " -> " + candidate.UniqueID);
                 MelonLogger.Msg($"[Toolkit Bans] Replaced doctrine {rejected} with {candidate.UniqueID}.");
                 return;
             }

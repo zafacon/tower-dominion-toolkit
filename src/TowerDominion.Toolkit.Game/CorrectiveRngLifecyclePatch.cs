@@ -3,9 +3,9 @@ using Il2CppNvizzio.Core.SaveManager;
 using Il2CppNvizzio.Game.Services;
 using Il2CppNvizzio.Game.Services.Threats;
 using Il2CppNvizzio.Game.Services.Utils;
+using Il2CppNvizzio.Game.Utils;
 using Il2CppNvizzio.Game.GamePlay.Zones;
 using Il2CppNvizzio.Game.GamePlay.Contexts;
-using Il2CppNvizzio.Game.Utils;
 using MelonLoader;
 using TowerDominion.Toolkit.Rng;
 
@@ -18,33 +18,20 @@ namespace TowerDominion.Toolkit.Game;
 [HarmonyPatch(typeof(GameRoundService), nameof(GameRoundService.StartNewGame))]
 internal static class CorrectiveRngRunRootPatch
 {
-    private static void Postfix()
+    private static void Prefix(int startingRoundIndex)
     {
-        CorrectiveRngLifecycle? lifecycle = ToolkitMod.CorrectiveRng;
-        if (lifecycle is null)
-            return;
-
-        try
-        {
-            string? encodedGameId = Services.RandomService?.GetEncodedSeed();
-            if (string.IsNullOrWhiteSpace(encodedGameId))
-            {
-                MelonLogger.Warning("[Toolkit RNG] Native run started without an observable GAME ID; corrective RNG remains detached.");
-                lifecycle.Clear();
-                return;
-            }
-
-            int nativeSeed = CustomTextNumberConverter.DecodeStringToInt(encodedGameId);
-            lifecycle.ObserveRoot(encodedGameId, nativeSeed);
-            MelonLogger.Msg(
-                $"[Toolkit RNG] Root observed; corrective RNG not attached. GAME ID={encodedGameId}, root=0x{NativeRunSeed.ToRootSeed(nativeSeed):X8}.");
-        }
-        catch (Exception exception)
-        {
-            lifecycle.Clear();
-            MelonLogger.Warning($"[Toolkit RNG] Root observation failed; corrective RNG remains detached: {exception.Message}");
-        }
+        CorrectiveNeutralPlacement.Complete();
+        CorrectiveNeutralPlacement.ResetPersistence();
+        NativeRunIdentity.Begin();
+        SeedGenerationPatch.Prepare(startingRoundIndex);
     }
+    private static void Postfix(int startingRoundIndex)
+    {
+        NativeRunIdentity.End();
+        SeedGenerationPatch.FinalizeStart(startingRoundIndex);
+        NativeRunIdentity.ObserveRoot();
+    }
+
 }
 
 /// <summary>Immediately invalidates corrective state when native progress is cleaned.</summary>
@@ -53,6 +40,9 @@ internal static class CorrectiveRngProgressCleanPatch
 {
     private static void Prefix()
     {
+        CorrectiveNeutralPlacement.Complete();
+        CorrectiveNeutralPlacement.ResetPersistence();
+        NativeRunIdentity.Clear();
         // This existing native hook also signals the end of gameplay UI lifetime.
         // Independent of whether corrective RNG is enabled or attached.
         if (ToolkitMod.SavedChallenges?.RunActive == true)
@@ -73,8 +63,10 @@ internal static class CorrectiveRngLoadedRunAttachmentPatch
     private static void Postfix()
     {
         CorrectiveRngLifecycle? lifecycle = ToolkitMod.CorrectiveRng;
-        if (lifecycle is null || lifecycle.Phase != CorrectiveRngLifecyclePhase.RootObserved)
-            return;
+        if (lifecycle is null) return;
+        // The load path explicitly restores the native encoded seed before its streams.
+        NativeRunIdentity.ObserveRoot();
+        if (lifecycle.Phase != CorrectiveRngLifecyclePhase.RootObserved) return;
 
         try
         {
@@ -91,6 +83,7 @@ internal static class CorrectiveRngLoadedRunAttachmentPatch
                     break;
                 case CorrectiveRngAttachmentStatus.CorrectiveRestored:
                     MelonLogger.Msg("[Toolkit RNG] Corrective RNG snapshot restored and attached.");
+                    if (result.Detail != null) MelonLogger.Msg($"[Toolkit RNG] {result.Detail}");
                     break;
                 default:
                     MelonLogger.Warning(
@@ -100,6 +93,7 @@ internal static class CorrectiveRngLoadedRunAttachmentPatch
         }
         catch (Exception exception)
         {
+            lifecycle.BlockActivation();
             MelonLogger.Warning(
                 $"[Toolkit RNG] Loaded-run attachment failed; corrective RNG remains unavailable: {exception.Message}");
         }
@@ -119,22 +113,53 @@ internal static class CorrectiveRngNativeSavePersistencePatch
         if (lifecycle is null || lifecycle.Phase != CorrectiveRngLifecyclePhase.Attached)
             return;
 
+        // The native write may complete asynchronously. The stable-checkpoint
+        // observer handles both initial creation and subsequent generations.
+        CorrectiveNeutralPlacement.RequestPersistence();
+    }
+}
+
+// Native position selection uses two RangeInt objects, each [-2, 2].
+// Supply the committed global cell relative to the native zone center.
+[HarmonyPatch(typeof(RandomService), nameof(RandomService.Range), typeof(RandomType), typeof(NvizzioRangeInt))]
+internal static class CorrectiveNeutralPositionRangePatch
+{
+    private static bool Prefix(RandomType __0, NvizzioRangeInt __1, ref int __result)
+    {
+        if (__0 != RandomType.Zone || CorrectiveNeutralPlacement.NativeSpawnDepth <= 0 ||
+            !CorrectiveNeutralPlacement.HasValidatedTile || __1 == null ||
+            __1.Min != -2 || __1.Max != 2) return true;
         try
         {
-            var coordinator = new CorrectiveRngPersistenceCoordinator(
-                lifecycle,
-                new FileCorrectiveRngPersistenceStore());
-            CorrectiveRngPersistencePaths paths = CorrectiveRngGamePersistencePaths.Resolve();
-            if (!coordinator.IsCorrectiveRequired(paths))
-                return;
-
-            coordinator.PersistAfterNativeSave(paths);
-            MelonLogger.Msg("[Toolkit RNG] Corrective RNG sidecar persisted for native Progress.gd generation.");
+            if (CorrectiveNeutralPlacement.PositionComponent >= 2)
+            {
+                CorrectiveNeutralPlacement.FallBackToNative("Native rejected corrective position; resume native selection");
+                return true;
+            }
+            var tile = CorrectiveNeutralPlacement.ResolveCommittedTile();
+            var basement = CorrectiveNeutralPlacement.PlacementBasement;
+            if (tile == null || basement?.ZonePos == null)
+            {
+                CorrectiveNeutralPlacement.FallBackToNative("Committed position unavailable before native selection");
+                return true;
+            }
+            var center = new Il2CppNvizzio.Game.GamePlay.Zones.Coordinates.NormalizedTilePos(0, 0, basement.ZonePos).ConvertToGlobalizedTilePos();
+            var target = tile.GlobalizedTilePos;
+            int x = target.X - center.X, y = target.Y - center.Y;
+            if (x < -2 || x > 2 || y < -2 || y > 2)
+            {
+                CorrectiveNeutralPlacement.FallBackToNative("Committed position outside native zone bounds");
+                return true;
+            }
+            __result = CorrectiveNeutralPlacement.PositionComponent++ == 0 ? x : y;
+            if (CorrectiveNeutralPlacement.PositionComponent == 2)
+                MelonLogger.Msg($"[Toolkit RNG] Corrective native position supplied: ({x},{y}) seed={NeutralPreviewProbe.ZoneSeed}");
+            return false;
         }
-        catch (Exception exception)
+        catch (Exception ex)
         {
-            MelonLogger.Error(
-                $"[Toolkit RNG] Native Progress.gd saved but corrective RNG sidecar persistence failed: {exception}");
+            CorrectiveNeutralPlacement.FallBackToNative(ex.Message);
+            return true;
         }
     }
 }
@@ -148,17 +173,8 @@ internal static class CorrectiveNeutralRangePatch
         int min = __1;
         int max = __2;
         if (randomType != RandomType.Zone || CorrectiveNeutralPlacement.NativeSpawnDepth <= 0 ||
-            !CorrectiveNeutralPlacement.IsActive)
+            !CorrectiveNeutralPlacement.HasValidatedTile || CorrectiveNeutralPlacement.PositionComponent != 2)
             return true;
-
-        if (min == -2 && max == 2)
-        {
-            // Vanilla position selection is obsolete for corrective preview placement.
-            // Keep the native coroutine moving without consuming RandomType.Zone.
-            CorrectiveNeutralPlacement.PositionComponent++;
-            __result = 0;
-            return false;
-        }
 
         if (min == 0 && !CorrectiveNeutralPlacement.IdentityReturnedToNative &&
             CorrectiveNeutralPlacement.IdentityIndex is int identity && max >= identity)
@@ -185,22 +201,22 @@ internal static class CorrectiveNeutralRangePatch
 internal static class CorrectiveNeutralExistenceScopePatch
 {
     [HarmonyPriority(Priority.First)]
-    private static void Prefix()
+    private static void Prefix(out bool __state)
     {
-        if (CorrectiveNeutralPlacement.ExistenceRoll is not null)
-            CorrectiveNeutralPlacement.ExistenceNativeDepth++;
+        __state = CorrectiveNeutralPlacement.ExistenceRoll is not null;
+        if (__state) CorrectiveNeutralPlacement.ExistenceNativeDepth++;
     }
 
-    private static void Postfix(bool __result)
+    private static void Postfix(bool __result, bool __state)
     {
-        if (!__result && CorrectiveNeutralPlacement.ExistenceRoll is not null)
-            CorrectiveNeutralPlacement.Complete();
+        if (!__state) return;
+        CorrectiveNeutralPlacement.RequestPersistence();
+        if (!__result) CorrectiveNeutralPlacement.Complete();
     }
 
-    private static Exception? Finalizer(Exception? __exception)
+    private static Exception? Finalizer(Exception? __exception, bool __state)
     {
-        if (CorrectiveNeutralPlacement.ExistenceNativeDepth > 0)
-            CorrectiveNeutralPlacement.ExistenceNativeDepth--;
+        if (__state) CorrectiveNeutralPlacement.ExistenceNativeDepth--;
         return __exception;
     }
 }
@@ -219,6 +235,24 @@ internal static class CorrectiveNeutralExistenceRangePatch
     }
 }
 
+
+// Native IsNeutralBuildingToPlace calls this RangeFloat overload directly.
+// Returning the cached roll preserves its native odds update and avoids a
+// separate native RNG draw, including when the predicted result is negative.
+[HarmonyPatch(typeof(RandomService), nameof(RandomService.Range), typeof(RandomType), typeof(RangeFloat))]
+internal static class CorrectiveNeutralExistenceRangeObjectPatch
+{
+    private static bool Prefix(RandomType __0, ref float __result)
+    {
+        if (__0 != RandomType.Zone || CorrectiveNeutralPlacement.ExistenceNativeDepth <= 0 ||
+            CorrectiveNeutralPlacement.ExistenceRoll is not float roll)
+            return true;
+
+        __result = Math.Clamp(roll, 0f, 100f);
+        MelonLogger.Msg($"[Toolkit RNG] Corrective existence roll supplied: {__result:F4}");
+        return false;
+    }
+}
 
 [HarmonyPatch(typeof(PlaceTheNewZoneContext), nameof(PlaceTheNewZoneContext.CancelZonePlacement))]
 internal static class CorrectiveNeutralCancelPatch
@@ -239,18 +273,5 @@ internal static class CorrectiveNeutralStopPatch
         NeutralPreviewProbe.DestroyVisualPreview();
         CorrectiveNeutralPlacement.Complete();
         NeutralPreviewProbe.Pending = null;
-    }
-}
-
-[HarmonyPatch(typeof(PlaceTheNewZoneContext), "IsPlaceValidForNeutralBuilding")]
-internal static class CorrectiveNeutralObsoletePositionValidationPatch
-{
-    private static bool Prefix(ref bool __result)
-    {
-        if (CorrectiveNeutralPlacement.NativeSpawnDepth <= 0 || !CorrectiveNeutralPlacement.IsActive)
-            return true;
-
-        __result = true;
-        return false;
     }
 }

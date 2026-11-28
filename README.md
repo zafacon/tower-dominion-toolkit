@@ -6,11 +6,19 @@ A Tower Dominion-specific modular toolkit for observing and interacting with the
 
 Active MelonLoader toolkit with an in-game console, canonical command engine, entity catalog, seed overrides, banlists, persistent Frontier selections, and selectable gameplay challenges. See [completed features](docs/completed-features.md) for verified functionality and areas that should not be revisited without a bug report.
 
+## New in 0.4.0
+
+- Optional gameplay rules, including Smackabichmob (B1), and corrective neutral placement.
+- Blueprint Bag, Foe Stats with compact totals, and run profiles with attempt archives, C1 configuration fingerprints and S1 scores.
+- Command scripts, native seed validation, and gameplay/UI fixes.
+
+See the [changelog](CHANGELOG.md), [run profiles](docs/run-profile.md) and [Foe Stats](docs/foe-stats.md).
+
 ## Installation and commands
 
 Install the versioned MelonLoader ZIP with the game closed, merging its `Mods/` and `UserLibs/` folders. All five Toolkit DLLs must come from the same release. See [installation and troubleshooting](docs/installation.md) and the [console command reference](docs/commands.md).
 
-Current pre-release: **0.4.0-pre.3**; stable release: **0.3.2**; see [changelog](CHANGELOG.md). Compatibility with [Tower Dominion Leak Fix](https://github.com/cparedes/tower-dominion-leak-fix) is intended; exhaustive coexistence testing is pending.
+Current release: **0.4.0**; see [changelog](CHANGELOG.md). Compatibility with [Tower Dominion Leak Fix](https://github.com/cparedes/tower-dominion-leak-fix) is intended; exhaustive coexistence testing is pending.
 
 ## Principles
 

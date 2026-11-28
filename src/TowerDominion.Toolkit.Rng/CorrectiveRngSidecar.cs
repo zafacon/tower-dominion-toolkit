@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using TowerDominion.Toolkit.Model;
 
 namespace TowerDominion.Toolkit.Rng;
 
@@ -9,7 +10,8 @@ public sealed record CorrectiveRngSidecar(
     int NativeSeed,
     ulong RootSeed,
     string NativeSaveSha256,
-    RngSnapshot Snapshot);
+    RngSnapshot Snapshot,
+    NativeSaveAssociation? Association = null);
 
 public enum CorrectiveRngSidecarValidation
 {
@@ -52,7 +54,7 @@ public static class CorrectiveRngSidecarCodec
             nativeSeed,
             rootSeed,
             ComputeSha256(nativeSaveBytes),
-            snapshot);
+            snapshot, NativeSaveAssociation.Read(nativeSaveBytes));
     }
 
     public static string Serialize(CorrectiveRngSidecar sidecar)
@@ -88,7 +90,8 @@ public static class CorrectiveRngSidecarCodec
         ulong rootSeed = NativeRunSeed.ToRootSeed(nativeSeed);
         if (sidecar.RootSeed != rootSeed)
             return CorrectiveRngSidecarValidation.RootSeedMismatch;
-        if (!FixedTimeEqualsHex(sidecar.NativeSaveSha256, ComputeSha256(nativeSaveBytes)))
+        if (!FixedTimeEqualsHex(sidecar.NativeSaveSha256, ComputeSha256(nativeSaveBytes)) &&
+            !(sidecar.Association is { } association && association == NativeSaveAssociation.Read(nativeSaveBytes)))
             return CorrectiveRngSidecarValidation.NativeSaveMismatch;
         if (sidecar.Snapshot.RootSeed != rootSeed)
             return CorrectiveRngSidecarValidation.SnapshotRootMismatch;

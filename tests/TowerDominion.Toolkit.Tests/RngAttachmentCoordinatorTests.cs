@@ -59,6 +59,7 @@ public sealed class RngAttachmentCoordinatorTests
         Assert.Equal(CorrectiveRngAttachmentStatus.BlockedMissingSnapshot, result.Status);
         Assert.False(result.IsAttached);
         Assert.Equal(CorrectiveRngLifecyclePhase.RootObserved, fixture.Lifecycle.Phase);
+        Assert.Throws<InvalidOperationException>(() => fixture.Lifecycle.ActivateCorrective());
     }
 
     [Fact]
@@ -93,6 +94,44 @@ public sealed class RngAttachmentCoordinatorTests
 
         Assert.Equal(CorrectiveRngAttachmentStatus.BlockedInvalidState, result.Status);
         Assert.False(result.IsAttached);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForeignMarkerRecoveryRequiresValidCurrentSidecar(bool valid)
+    {
+        var f = new Fixture();
+        f.Observe();
+        byte[] native = Encoding.UTF8.GetBytes("native");
+        f.Store.Bytes[f.Paths.NativeSavePath] = native;
+        var manager = new RngManager(42, new Fnv1aKeyDeriver(), new Xoshiro256StarStarFactory());
+        var stream = manager.Resolve(RngCatalog.Neutral.Identity);
+        _ = stream.NextUInt64();
+        var snapshot = manager.CaptureSnapshot();
+        ulong expected = stream.NextUInt64();
+        var sidecar = CorrectiveRngSidecarCodec.Create("game", 42,
+            valid ? native : Encoding.UTF8.GetBytes("wrong"), snapshot);
+        f.Store.Text[f.Paths.SidecarPath] = CorrectiveRngSidecarCodec.Serialize(sidecar);
+        f.Store.Text[f.Paths.ProvenancePath] = CorrectiveRngProvenanceCodec.Serialize(
+            CorrectiveRngProvenanceCodec.MarkCorrective("old", 41));
+
+        var result = f.Coordinator.Attach(f.Paths);
+        if (valid)
+        {
+            Assert.Equal(CorrectiveRngAttachmentStatus.CorrectiveRestored, result.Status);
+            Assert.Equal(expected, result.Run!.Manager.Resolve(RngCatalog.Neutral.Identity).NextUInt64());
+            Assert.Equal(new[] { f.Paths.ProvenancePath }, f.Store.Writes);
+            Assert.Equal("game", CorrectiveRngProvenanceCodec.Deserialize(
+                f.Store.Text[f.Paths.ProvenancePath]).EncodedGameId);
+        }
+        else
+        {
+            Assert.Equal(CorrectiveRngAttachmentStatus.BlockedInvalidState, result.Status);
+            Assert.Empty(f.Store.Writes);
+            Assert.Throws<InvalidOperationException>(() => f.Lifecycle.ActivateCorrective());
+            Assert.Null(f.Lifecycle.Current);
+        }
     }
 
     private sealed class Fixture

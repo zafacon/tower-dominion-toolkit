@@ -30,6 +30,11 @@ internal static class ChallengeRunStopPatch
         if (selections?.RunActive != true) return;
         ChainOfCommandModalVisibility.Reset();
         ChallengeHudOverlay.TeardownStarted = true;
+        BrytaReconDisplay.Clear();
+        FoeWaveLedger.Ready = false;
+        FoeWaveLedger.Reset();
+        FoeWaveLedger.ClearSummary();
+        RunProfileTracker.Stop();
         selections.EndRun();
         MelonLogger.Msg("[Toolkit Challenges] Run snapshot released.");
     }

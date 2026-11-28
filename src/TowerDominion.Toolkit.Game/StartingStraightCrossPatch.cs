@@ -143,8 +143,11 @@ internal static class StartingBasicTilesPatch
             StartShape.T => ZoneShape.T,
             _ => ZoneShape.L
         };
+        RunProfileTracker.StartingTileRequested(requested);
+        bool constrained = false;
         foreach (var shape in new[] { ZoneShape.NoPath, ZoneShape.L, ZoneShape.StraigthLine, ZoneShape.T, ZoneShape.X })
-            if (shape != wanted) excludeShapes.Add(shape);
+            if (shape != wanted && excludeShapes.Add(shape)) constrained = true;
+        if (constrained) RunProfileTracker.StartingTileIntervention(requested, "shape pool constrained");
     }
 }
 
@@ -165,23 +168,39 @@ internal static class StartingBasicOrientationPatch
         if (!StartingTileScope.TryGet(x, y, out var requested)) return;
         if (requested.Shape == StartShape.L && zone.ZoneShape != ZoneShape.L) return;
         if (requested.Shape == StartShape.T && zone.ZoneShape != ZoneShape.T) return;
-        if (requested.Shape is not (StartShape.L or StartShape.T)) return;
+        if (requested.Shape is not (StartShape.L or StartShape.T))
+        {
+            if ((requested.Shape == StartShape.S && zone.ZoneShape == ZoneShape.StraigthLine) ||
+                (requested.Shape == StartShape.X && zone.ZoneShape == ZoneShape.X))
+                RunProfileTracker.StartingTile(requested, "requested shape registered");
+            return;
+        }
+        var originalPaths = ReadPaths(zone);
         foreach (int angle in new[] { 0, 90, 180, 270 })
         {
             zone.SetRotation(angle);
-            var paths = CardinalPaths.None;
-            if (zone.IsPathToNorth()) paths |= CardinalPaths.N;
-            if (zone.IsPathToEast()) paths |= CardinalPaths.E;
-            if (zone.IsPathToSouth()) paths |= CardinalPaths.S;
-            if (zone.IsPathToWest()) paths |= CardinalPaths.W;
+            var paths = ReadPaths(zone);
             // The north/south visual offset is verified for L and bare T.
             // Visual testing showed T.C rendering as T.A on every face, so
             // invert only the lateral branch of oriented T at the native boundary.
             CardinalPaths target = StartingTileVisualPaths.ForNativeZone(requested);
             if (paths != target) continue;
+            RunProfileTracker.StartingTile(requested, "requested paths registered");
+            if (originalPaths != paths)
+                RunProfileTracker.StartingTileIntervention(requested, $"orientation changed: {originalPaths} -> {paths}");
             MelonLoader.MelonLogger.Msg($"[StartingTiles] {StartingTilePresets.Format(requested)} rotation={angle} nativePaths={paths} requestedPaths={requested.Paths} diagnosticNS={target != requested.Paths}");
             return;
         }
         MelonLoader.MelonLogger.Warning($"[StartingTiles] Unable to orient {StartingTilePresets.Format(requested)}");
     }
+    private static CardinalPaths ReadPaths(Zone zone)
+    {
+        var paths = CardinalPaths.None;
+        if (zone.IsPathToNorth()) paths |= CardinalPaths.N;
+        if (zone.IsPathToEast()) paths |= CardinalPaths.E;
+        if (zone.IsPathToSouth()) paths |= CardinalPaths.S;
+        if (zone.IsPathToWest()) paths |= CardinalPaths.W;
+        return paths;
+    }
+
 }

@@ -7,6 +7,17 @@ namespace TowerDominion.Toolkit.Tests;
 public sealed class SeedIntegrationTests
 {
     [Fact]
+    public void GameSpecificValidationRejectsInvalidSeedWithoutReplacingValidRequest()
+    {
+        SeedService seeds = new(value => value.Length == 6 ? null : "Invalid GAME ID");
+        var accepted = seeds.RequestOverride("ABCDEF");
+        var rejected = seeds.RequestOverride("ABCDE");
+        Assert.Equal(OperationStatus.Accepted, accepted.Result.Status);
+        Assert.Equal(OperationStatus.Rejected, rejected.Result.Status);
+        Assert.Equal("ABCDEF", seeds.PendingOverride);
+    }
+
+    [Fact]
     public void OverrideIsAppliedButNotIndependentlyVerified()
     {
         SeedService seeds = new();

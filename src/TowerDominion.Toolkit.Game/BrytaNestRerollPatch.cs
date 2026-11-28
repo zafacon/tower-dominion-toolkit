@@ -145,7 +145,7 @@ internal static class BrytaNestSafeClickPatch
             var bar = CurrencyBar.GetByType(cost.Type);
             if (bar != null && bar.currentValueText != null)
             {
-                bar.currentValueText.text = live.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                BrytaReconDisplay.RefreshAfterReroll();
                 BrytaRerollDiagnostics.Report("nest-display", $"updated label={live}, linkedCurrencyPresent={bar.linkedCurrency != null}");
             }
             BrytaRerollDiagnostics.Report("safe-click", $"completed, charged={cost.Quantity}");
@@ -185,4 +185,54 @@ internal static class BrytaRerollMappedInputPatch
         BrytaRerollDiagnostics.Report("nest-keyboard", "native mapped reroll action");
         component.OnButtonClick();
     }
+}
+
+// Cosmetic only: native Display currency and animations are intentionally untouched.
+// After the first paid nest reroll, keep the Recon label tied to Live for
+// the rest of the run. Native Display may remain stale indefinitely.
+internal static class BrytaReconDisplay
+{
+    private static IntPtr currencyPointer;
+    private static bool reported;
+
+    internal static void RefreshAfterReroll()
+    {
+        var bar = CurrencyBar.GetByType(CurrencyType.Reconnaissance);
+        if (bar == null || bar.linkedCurrency == null) return;
+        currencyPointer = bar.linkedCurrency.Pointer;
+        reported = false;
+        LateRefresh();
+    }
+
+    internal static void LateRefresh()
+    {
+        if (currencyPointer == IntPtr.Zero) return;
+        if (!BrytaNestRerollScope.Enabled || ToolkitMod.SavedChallenges?.RunActive != true)
+        {
+            Clear();
+            return;
+        }
+        try
+        {
+            var bar = CurrencyBar.GetByType(CurrencyType.Reconnaissance);
+            if (bar == null || bar.linkedCurrency == null || bar.linkedCurrency.Pointer != currencyPointer ||
+                bar.currentValueText == null) return;
+            var live = bar.linkedCurrency.Get(CurrencySpace.Live);
+            string label = live.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+            if (bar.currentValueText.text == label) return;
+            bar.currentValueText.text = label;
+            if (!reported)
+            {
+                reported = true;
+                BrytaRerollDiagnostics.Report("nest-display-late", $"corrected Recon label={label}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Clear();
+            MelonLogger.Warning($"[Toolkit Bryta] Recon display refresh: {ex.Message}");
+        }
+    }
+
+    internal static void Clear() { currencyPointer = IntPtr.Zero; reported = false; }
 }

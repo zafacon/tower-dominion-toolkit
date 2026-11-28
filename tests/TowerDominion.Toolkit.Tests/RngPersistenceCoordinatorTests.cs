@@ -54,6 +54,67 @@ public sealed class RngPersistenceCoordinatorTests
         Assert.Equal(f.Paths.SidecarPath, f.Store.Writes[^1]);
     }
 
+    [Fact]
+    public void ForeignMarkerDoesNotActivateNewLegacyRunButIsReplacedOnCorrectiveUse()
+    {
+        var f = new Fixture();
+        f.AttachLegacy();
+        f.Store.Bytes[f.Paths.NativeSavePath] = Encoding.UTF8.GetBytes("first");
+        f.Coordinator.Activate(f.Paths);
+        f.Lifecycle.ObserveRoot("next", 43);
+        f.Lifecycle.AttachLegacy();
+        f.Store.Bytes[f.Paths.NativeSavePath] = Encoding.UTF8.GetBytes("second");
+        f.Store.Writes.Clear();
+
+        Assert.False(f.Coordinator.IsCorrectiveRequired(f.Paths));
+        f.Coordinator.PersistAfterNativeSave(f.Paths);
+        Assert.Empty(f.Store.Writes);
+
+        var run = f.Lifecycle.ActivateCorrective();
+        _ = run.Manager.Resolve(RngCatalog.Neutral.Existence).NextUInt64();
+        f.Coordinator.PersistAfterNativeSave(f.Paths);
+        Assert.Equal(new[] { f.Paths.ProvenancePath, f.Paths.SidecarPath }, f.Store.Writes);
+        Assert.True(f.Coordinator.IsCorrectiveRequired(f.Paths));
+        var sidecar = CorrectiveRngSidecarCodec.Deserialize(f.Store.Text[f.Paths.SidecarPath]);
+        Assert.Equal(CorrectiveRngSidecarValidation.Valid,
+            CorrectiveRngSidecarCodec.Validate(sidecar, "next", 43, f.Store.Bytes[f.Paths.NativeSavePath]));
+    }
+
+    [Fact]
+    public void ExistenceOnlyConsumptionCreatesRestorableSnapshotWithoutPlacement()
+    {
+        var f = new Fixture();
+        f.AttachLegacy();
+        f.Store.Bytes[f.Paths.NativeSavePath] = Encoding.UTF8.GetBytes("native");
+        var run = f.Lifecycle.ActivateCorrective();
+        var stream = run.Manager.Resolve(RngCatalog.Neutral.Existence);
+        _ = stream.NextDouble();
+        f.Coordinator.PersistAfterNativeSave(f.Paths);
+        Assert.True(f.Coordinator.IsCorrectiveRequired(f.Paths));
+        var sidecar = CorrectiveRngSidecarCodec.Deserialize(f.Store.Text[f.Paths.SidecarPath]);
+        Assert.Single(sidecar.Snapshot.Streams);
+        ulong expected = stream.NextUInt64();
+        f.Lifecycle.Clear();
+        f.Lifecycle.ObserveRoot("game", 42);
+        var restored = new CorrectiveRngAttachmentCoordinator(f.Lifecycle, f.Store).Attach(f.Paths);
+        Assert.Equal(CorrectiveRngAttachmentStatus.CorrectiveRestored, restored.Status);
+        Assert.Equal(expected, restored.Run!.Manager.Resolve(RngCatalog.Neutral.Existence).NextUInt64());
+    }
+
+    [Fact]
+    public void ActiveSessionCanRecreateMissingSnapshot()
+    {
+        var f = new Fixture();
+        f.AttachLegacy();
+        f.Store.Bytes[f.Paths.NativeSavePath] = Encoding.UTF8.GetBytes("native");
+        f.Lifecycle.ActivateCorrective();
+        f.Coordinator.PersistAfterNativeSave(f.Paths);
+        f.Store.DeleteIfExists(f.Paths.SidecarPath);
+        Assert.True(f.Coordinator.IsCorrectiveRequired(f.Paths));
+        f.Coordinator.PersistAfterNativeSave(f.Paths);
+        Assert.True(f.Store.Exists(f.Paths.SidecarPath));
+    }
+
     private sealed class Fixture
     {
         public CorrectiveRngLifecycle Lifecycle { get; } =

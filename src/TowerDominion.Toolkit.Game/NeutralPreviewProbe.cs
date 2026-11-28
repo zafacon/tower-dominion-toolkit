@@ -70,7 +70,7 @@ internal static class NeutralPreviewProbe
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++)
             {
-                if (dx == 0 && dy == 0)
+                if (Math.Abs(dx) + Math.Abs(dy) != 1)
                     continue;
                 int nx = localX + dx;
                 int ny = localY + dy;
@@ -163,18 +163,7 @@ internal static class NeutralPreviewProbe
     }
 
 
-    private static Exception? Finalizer(Exception? __exception)
-    {
-        if (__exception is not null)
-        {
-            if (CorrectiveNeutralPlacement.NativeSpawnDepth > 0)
-                CorrectiveNeutralPlacement.NativeSpawnDepth--;
-            if (NeutralPreviewProbe.SpawnDepth > 0)
-                NeutralPreviewProbe.SpawnDepth--;
-        }
 
-        return __exception;
-    }
 }
 
 [HarmonyPatch(typeof(BuildingEntity), nameof(BuildingEntity.ApplyVisualOffset))]
@@ -228,40 +217,60 @@ internal static class NeutralPreviewAttachProbe
 [HarmonyPatch(typeof(PlaceTheNewZoneContext), nameof(PlaceTheNewZoneContext.OnZoneBasementLeftClick))]
 internal static class NeutralPreviewCommitProbe
 {
-    private static void Prefix(ZoneBasement zoneBasement)
+    // A click can fail native validation. Do not consume orientation or lock
+    // the opportunity until the native RegisterZone call actually happens.
+    [ThreadStatic] internal static nint ClickBasement;
+    private static void Prefix(ZoneBasement zoneBasement, out nint __state)
     {
-        NeutralPreviewProbe.DestroyVisualPreview();
-        try
-        {
-            CorrectiveNeutralPlacement.PrepareCommit();
-            CorrectiveNeutralPlacement.LatchCommitWorldCell();
-        }
-        catch (Exception ex)
-        {
-            MelonLogger.Error($"[Toolkit RNG] Corrective neutral commit preparation failed: {ex}");
-            CorrectiveNeutralPlacement.Complete();
-            NeutralPreviewProbe.Pending = null;
-        }
-        NeutralPreviewProbe.PreCommitPrediction = NeutralPreviewProbe.Pending;
-        NeutralPreviewProbe.PreCommitSeed = NeutralPreviewProbe.ZoneSeed;
-        var p = NeutralPreviewProbe.Pending;
-        bool sameBasement = p != null && zoneBasement != null && p.Basement == zoneBasement.Pointer;
-        bool corrective = CorrectiveNeutralPlacement.IsActive;
-        bool sameSeed = corrective || (p != null && p.Seed == NeutralPreviewProbe.ZoneSeed);
-        NeutralPreviewProbe.Log("commit", $"basement={zoneBasement?.Pointer} zonePos=({zoneBasement?.ZonePos?.X},{zoneBasement?.ZonePos?.Y}) savedPrediction={p != null} sameBasement={sameBasement} sameSeed={sameSeed} corrective={corrective}");
-        if (!sameBasement || !sameSeed) NeutralPreviewProbe.Pending = null;
+        __state = ClickBasement;
+        ClickBasement = zoneBasement?.Pointer ?? IntPtr.Zero;
     }
+
+    private static Exception? Finalizer(Exception? __exception, nint __state)
+    {
+        ClickBasement = __state;
+        return __exception;
+    }
+
 }
 
 [HarmonyPatch(typeof(ZoneBasement), nameof(ZoneBasement.RegisterZone))]
 internal static class NeutralPreviewPostRegisterProbe
 {
+    private static void Prefix(ZoneBasement __instance)
+    {
+        if (NeutralPreviewCommitProbe.ClickBasement != __instance.Pointer) return;
+        NeutralPreviewProbe.DestroyVisualPreview();
+        try
+        {
+            // Refresh against the actual accepted preview before committing.
+            CorrectiveNeutralPlacement.BeginOrRefresh(__instance);
+            CorrectiveNeutralPlacement.PrepareCommit(__instance);
+            CorrectiveNeutralPlacement.LatchCommitWorldCell(__instance);
+        }
+        catch (Exception ex) { CorrectiveNeutralPlacement.FallBackToNative(ex.Message); }
+        NeutralPreviewProbe.PreCommitPrediction = NeutralPreviewProbe.Pending;
+        NeutralPreviewProbe.PreCommitSeed = NeutralPreviewProbe.ZoneSeed;
+        var p = NeutralPreviewProbe.Pending;
+        bool sameBasement = p != null && p.Basement == __instance.Pointer;
+        bool corrective = CorrectiveNeutralPlacement.MatchesCommit(__instance);
+        NeutralPreviewProbe.Log("commit", $"basement={__instance.Pointer} savedPrediction={p != null} sameBasement={sameBasement} corrective={corrective}");
+        if (p != null && (!sameBasement || !corrective))
+            CorrectiveNeutralPlacement.FallBackToNative("Accepted registration has no matching corrective commitment");
+    }
+
     private static void Postfix(ZoneBasement __instance)
     {
-        if (CorrectiveNeutralPlacement.IsActive)
-            CorrectiveNeutralPlacement.CaptureCommittedTile(__instance);
-
         var p = NeutralPreviewProbe.PreCommitPrediction;
+        if (CorrectiveNeutralPlacement.MatchesCommit(__instance))
+        {
+            try { CorrectiveNeutralPlacement.CaptureCommittedTile(__instance); }
+            catch (Exception ex)
+            {
+                CorrectiveNeutralPlacement.FallBackToNative(ex.Message);
+            }
+        }
+
         if (p == null || p.Basement != __instance.Pointer) return;
         try
         {
@@ -307,12 +316,23 @@ internal static class NeutralPreviewCoroutineProbe
 
     private static void Postfix(PlaceTheNewZoneContext._SpawnNeutralBuilding_d__18 __instance, bool __result)
     {
-        try
         {
             if (__result)
             {
-                if (CorrectiveNeutralPlacement.IsActive)
-                    __instance._tileBasement_5__2 = CorrectiveNeutralPlacement.ResolveCommittedTile();
+                if (CorrectiveNeutralPlacement.HasValidatedTile)
+                {
+                    try
+                    {
+                        var predictedTile = CorrectiveNeutralPlacement.ResolveCommittedTile();
+                        var nativeTile = __instance._tileBasement_5__2;
+                        if (predictedTile == null || nativeTile == null || predictedTile.Pointer != nativeTile.Pointer ||
+                            CorrectiveNeutralPlacement.PositionComponent != 2)
+                            CorrectiveNeutralPlacement.FallBackToNative("Native position did not match validated commitment");
+                        else
+                            NeutralPreviewProbe.Log("native-position", "matched=True; no tile replacement");
+                    }
+                    catch (Exception ex) { CorrectiveNeutralPlacement.FallBackToNative(ex.Message); }
+                }
                 return;
             }
 
@@ -322,6 +342,7 @@ internal static class NeutralPreviewCoroutineProbe
             if (p == null)
             {
                 NeutralPreviewProbe.Log("verify", "no-prediction");
+                CorrectiveNeutralPlacement.Complete();
                 return;
             }
 
@@ -335,10 +356,14 @@ internal static class NeutralPreviewCoroutineProbe
             NeutralPreviewProbe.Pending = null;
             CorrectiveNeutralPlacement.Complete();
         }
-        finally
-        {
-            CorrectiveNeutralPlacement.NativeSpawnDepth--;
-            NeutralPreviewProbe.SpawnDepth--;
-        }
+    }
+
+    private static Exception? Finalizer(Exception? __exception)
+    {
+        CorrectiveNeutralPlacement.NativeSpawnDepth--;
+        NeutralPreviewProbe.SpawnDepth--;
+        if (__exception != null)
+            CorrectiveNeutralPlacement.FallBackToNative("Native neutral spawn failed: " + __exception.Message);
+        return __exception;
     }
 }

@@ -17,6 +17,8 @@ public sealed class ToolkitMod : MelonMod
 
 
     internal static SeedModule? Seeds { get; private set; }
+    internal static string? RequestedSeed => activeSeedService?.PendingOverride;
+    private static SeedService? activeSeedService;
 
     internal static FrontierSelections? SavedFrontiers { get; private set; }
 
@@ -32,7 +34,11 @@ public sealed class ToolkitMod : MelonMod
     internal static GameplayRules? SavedGameplayRules { get; private set; }
 
     private readonly BlueprintBagPanel blueprintBagPanel = new();
+    private readonly FoeStatsOverlay foeStats = new();
     private SeedCommandInbox? commandInbox;
+    private CommandScripts? commandScripts;
+    private bool startupScriptAttempted;
+    private readonly RunProfilePanel runProfilePanel = new();
     private ToolkitConsoleOverlay? consoleOverlay;
     private ChallengeHudOverlay? challengeHud;
     private ChallengePreRunOverlay? challengePreRun;
@@ -47,7 +53,7 @@ public sealed class ToolkitMod : MelonMod
     public override void OnInitializeMelon()
     {
         CapabilityRegistry capabilities = new();
-        SeedService seeds = new();
+        SeedService seeds = new(SeedGenerationPatch.ValidateRequest);
         GameModel model = new(capabilities);
         ModuleRegistry modules = new();
         SeedModule seedModule = new(seeds);
@@ -72,9 +78,11 @@ public sealed class ToolkitMod : MelonMod
 
         this.seedModule = seedModule;
         seedService = seeds;
+        activeSeedService = seeds;
         this.toolkitDirectory = toolkitDirectory;
         HonorsDiagnostics.Initialize(toolkitDirectory);
         BlueprintBagPrototype.Initialize(toolkitDirectory);
+        FoeStatsOverlay.Initialize(toolkitDirectory);
         coordinator = new ModuleCoordinator(modules, configuration, model);
         coordinator.ModuleStatusChanged += OnModuleStatusChanged;
         coordinator.Start();
@@ -160,6 +168,8 @@ public sealed class ToolkitMod : MelonMod
         }
         if (canonicalGrammar is not null)
         {
+            commandScripts = new CommandScripts(Path.Combine(toolkitDirectory, "Scripts"), canonicalGrammar, message => MelonLogger.Msg("[Script] " + message));
+            commandScripts.Register(canonicalGrammar);
             CanonicalCommandExecutor executor = new(canonicalGrammar);
             commandInbox = new SeedCommandInbox(toolkitDirectory, executor);
             consoleOverlay = new ToolkitConsoleOverlay(executor, canonicalGrammar);
@@ -181,6 +191,7 @@ public sealed class ToolkitMod : MelonMod
         CorrectiveRng = null;
         SeedBridge = null;
         Seeds = null;
+        activeSeedService = null;
         SavedFrontiers = null;
         SavedBans = null;
         SavedPins = null;
@@ -195,6 +206,7 @@ public sealed class ToolkitMod : MelonMod
         consoleOverlay?.Dispose();
         consoleOverlay = null;
         commandInbox = null;
+        commandScripts = null;
         catalogAdapter = null;
         canonicalGrammar = null;
     }
@@ -207,35 +219,37 @@ public sealed class ToolkitMod : MelonMod
         consoleOverlay?.Draw();
     }
 
+    public override void OnLateUpdate() => BrytaReconDisplay.LateRefresh();
+
     public override void OnUpdate()
     {
+        SmackabichmobVisuals.CollectDestroyed();
         if (SavedGameplayRules?.IsEnabled("neutral-tile-preview") == true)
             NeutralPreviewProbe.EnforceVisualPreviewPosition();
         else if (NeutralPreviewProbe.VisualPreview != null)
             NeutralPreviewProbe.DestroyVisualPreview();
 
         CorrectiveNeutralPlacement.RefreshPersistenceIfNeeded();
-        if (SeedGenerationPatch.PendingVerificationService is { } service && SeedBridge is { } bridge)
-        {
-            SeedGenerationPatch.ClearPendingVerification();
-            try
-            {
-                bridge.ObserveEffectiveSeed(service.GetEncodedSeed());
-                MelonLogger.Msg("[Toolkit] Independently observed effective seed after generation.");
-            }
-            catch (Exception exception)
-            {
-                MelonLogger.Warning($"[Toolkit] Seed verification read failed: {exception.Message}");
-            }
-        }
-
         FrontierStartGuard.Update();
         catalogAdapter?.RefreshWhenReady();
+        if (!startupScriptAttempted && commandScripts != null && catalogAdapter?.IsReady == true)
+        {
+            startupScriptAttempted = true;
+            try
+            {
+                string name = commandScripts.Startup;
+                if (name != "off") MelonLogger.Msg("[Script] " + commandScripts.Run(name).Message);
+            }
+            catch (Exception ex) { MelonLogger.Warning("[Script] Startup failed: " + ex.Message); }
+        }
 #if DEBUG
         ChallengeHudProbe.Update();
 #endif
+        RunProfileTracker.Update();
+        runProfilePanel.Update(consoleOverlay?.IsVisible ?? false);
         BlueprintBagPrototype.Update();
         blueprintBagPanel.Update(consoleOverlay?.IsVisible ?? false);
+        foeStats.Update(consoleOverlay?.IsVisible ?? false);
         commandInbox?.Poll();
         consoleOverlay?.Update();
     }

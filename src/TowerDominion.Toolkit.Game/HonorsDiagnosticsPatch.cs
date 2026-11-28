@@ -104,7 +104,7 @@ internal static class HonorsWaveEndProbe
 [HarmonyPatch(typeof(GameRoundService), nameof(GameRoundService.GameOver))]
 internal static class HonorsGameOverProbe
 {
-    private static void Prefix() => HonorsDiagnostics.Summary("game-over");
+    private static void Prefix() { HonorsDiagnostics.Summary("game-over"); try { FoeWaveLedger.FinishRun(); } catch (Exception ex) { MelonLogger.Warning($"[Foe Stats] run summary: {ex.Message}"); } }
 }
 
 [HarmonyPatch(typeof(CharacterEntity), "Dead")]

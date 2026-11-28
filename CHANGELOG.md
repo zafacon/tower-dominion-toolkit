@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.4.0] — Run analysis, optional B1 balance and gameplay tools
+
+Includes the three 0.4.0 prereleases below.
+
+- Added optional Smackabichmob (B1), an Endless boss beginning at W50 with HP-derived invasion cost and longest eligible road selection.
+- Added Run Profile in gameplay and results/Peek, with clipboard export, unique attempt IDs, persistent result archives, C1 configuration fingerprints/history and S1 wave scores.
+- Added optional Foe Stats with per-wave and run totals, individual Mucos lineage attribution, HP/shield and damage tracking, and a compact total row.
+- Added persistent command scripts and startup execution.
+- Corrected native seed validation and corrective RNG checkpoint restoration. Neutral preview decisions commit only on accepted registration; valid placements preserve native Zone RNG, with native fallback on invalid predictions.
+- Fixed Bryta reconnaissance display after rerolls, Armored Staging Ground tank path choice, and run restoration/UI lifecycle issues.
+- Experimental general Bounded Endless, Early Save and Wave Replay are not included.
+- Scores and fingerprints are observational, not competitive verification. Exceptional neutral fallback and exhaustive cross-version compatibility are not established.
+
 ## [0.4.0-pre.3] — Blueprint Bag and combat display fixes (pre-release)
 
 - Added optional persistent Blueprint Bag, with whole-stack storage, native-style scrolling and camera input isolation. Disabled by default; incompatible with Forced Deployment.

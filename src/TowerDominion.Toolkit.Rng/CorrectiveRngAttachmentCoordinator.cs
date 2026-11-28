@@ -80,6 +80,31 @@ public sealed class CorrectiveRngAttachmentCoordinator
                 "Corrective sidecar could not be read: " + exception.Message);
         }
 
+        // Recover the specific historical split-record bug only when the current
+        // sidecar validates and the foreign marker is internally consistent.
+        if (provenance is not null && provenanceValidation == CorrectiveRngProvenanceValidation.GameIdMismatch &&
+            provenance.CorrectiveStateRequired &&
+            CorrectiveRngProvenanceCodec.Validate(provenance, provenance.EncodedGameId, provenance.NativeSeed)
+                == CorrectiveRngProvenanceValidation.Valid &&
+            sidecar is not null && sidecarValidation == CorrectiveRngSidecarValidation.Valid)
+        {
+            try
+            {
+                var repaired = CorrectiveRngProvenanceCodec.MarkCorrective(_lifecycle.EncodedGameId, nativeSeed);
+                // Validate the snapshot by restoring before replacing the marker.
+                var run = _lifecycle.Restore(sidecar.Snapshot);
+                _store.WriteTextAtomic(paths.ProvenancePath, CorrectiveRngProvenanceCodec.Serialize(repaired));
+                return new(CorrectiveRngAttachmentStatus.CorrectiveRestored,
+                    CorrectiveRngAttachmentDecision.RestoreCorrectiveSnapshot, run, "Repaired foreign provenance from validated sidecar.");
+            }
+            catch (Exception exception)
+            {
+                _lifecycle.ObserveRoot(_lifecycle.EncodedGameId!, nativeSeed);
+                return Blocked(CorrectiveRngAttachmentDecision.CorrectiveSnapshotInvalid,
+                    "Corrective provenance recovery failed: " + exception.Message);
+            }
+        }
+
         CorrectiveRngAttachmentDecision decision = CorrectiveRngProvenanceCodec.DecideAttachment(
             provenance, provenanceValidation, sidecar, sidecarValidation);
 
@@ -96,16 +121,19 @@ public sealed class CorrectiveRngAttachmentCoordinator
         };
     }
 
-    private static CorrectiveRngAttachmentResult Blocked(
+    private CorrectiveRngAttachmentResult Blocked(
         CorrectiveRngAttachmentDecision decision,
-        string detail) =>
-        new(
+        string detail)
+    {
+        _lifecycle.BlockActivation();
+        return new(
             decision == CorrectiveRngAttachmentDecision.CorrectiveSnapshotRequiredButMissing
                 ? CorrectiveRngAttachmentStatus.BlockedMissingSnapshot
                 : CorrectiveRngAttachmentStatus.BlockedInvalidState,
             decision,
             null,
             detail);
+    }
 
     private static string DescribeInvalid(
         CorrectiveRngProvenanceValidation provenance,

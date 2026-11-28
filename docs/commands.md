@@ -1,4 +1,4 @@
-# Console commands — v0.3.1
+# Console commands — v0.4.0
 
 Open the console with backtick (`\``). Use `help`, `help <verb>`, `help <domain>`, or `help <verb> <domain>` for the live registered syntax. Tab completion uses the same command registry.
 
@@ -16,8 +16,6 @@ The canonical form is **`<verb> [qualifier] <domain> [arguments]`**. This replac
 
 ## Challenges
 
-- `list rules`, `list enabled rules`, `show rules <id>`, `enable rules <ids|all>`, `disable rules <ids|all>`, `clear rules`
-- Gameplay Rules in this pre-release: `bryta-nest-reroll`, `rear-guard-longest-path`, `no-discovery`, `full-discovery`, `neutral-tile-preview`, `no-duplicate-rewards`. `no-discovery` and `full-discovery` are mutually exclusive.
 - `list challenges`, `list selected challenges`, `list active challenges`
 - `show challenges <id>`: name, author, ID, description, and known incompatibilities (incompatible selections and preset loads are rejected with an explanation)
 - `select challenges <ids|all>`, `unselect challenges <ids|all>`, `clear challenges`
@@ -25,13 +23,30 @@ The canonical form is **`<verb> [qualifier] <domain> [arguments]`**. This replac
 - Cheapest Tower Only and Forced Deployment cannot be selected together. Incompatible selections, `select challenges all`, and incompatible preset loads fail atomically with an explanation. Use `show challenges <id>` to inspect known conflicts.
 - Read-only indicators on Commander selection, Frontier selection, and the in-run HUD open challenge details and known incompatibilities. Selection is console-only.
 
+## Gameplay rules
+
+- `list rules`, `list enabled rules`, `show rules <id>`.
+- `enable rules <ids>`, `disable rules <ids>`, `clear rules`; named rule presets use the usual save/load/list/inspect/delete grammar.
+- Available rules: bryta-nest-reroll, rear-guard-longest-path, no-discovery, full-discovery, neutral-tile-preview, no-duplicate-rewards, abundant-tiles, smackabichmob.
+- Rules default off; No Discovery and Full Discovery are mutually exclusive. Smackabichmob is the optional B1 Endless balance rule.
+
+## Quality of life
+
+- `enable qol blueprint-bag`, `disable qol blueprint-bag`, `list qol`.
+- `store bag <blueprint>`, `retrieve bag <blueprint>`, `list bag`, `clear bag`.
+- Right-click to store a stack; left-click a bag card to retrieve it. Default off, persistent preference and run-specific storage. Forced Deployment disables the bag for that run. See [Blueprint Bag](blueprint-bag.md).
+
+- `enable qol foe-stats`, `disable qol foe-stats`: optional foe statistics table with persistent collapse preference and run-specific history. See [Foe Stats](foe-stats.md).
+
 ## Settings and presets
 
-- `set seed <value>`, `clear seed`, `status seed`
+- `set seed <value>`, `clear seed`, `status seed`. Accepts a signed integer or canonical six-character GAME ID; invalid requests leave the previous override unchanged. Applies to new runs, not loaded checkpoints.
+- `list run archive`, `show run archive <attempt-id>`, `copy run archive <attempt-id>`: completed attempts and results.
+- `show run profile`, `copy run profile`: observational run identity, configuration and interventions. See [Run Profile](run-profile.md).
 - `set starting tiles <shapes>`, `list starting tiles`, `inspect starting tiles`, `clear starting tiles [D1|D2|D3|D4]`. Shape count determines difficulty; relative orientations are used.
 - `set frontier diagnostics on|off`, `status frontier diagnostics`
 - `status toolkit`
-- For `frontiers`, `challenges`, `rules`, `bans`, `pins`, and `starting tiles`: `save <domain> as <name>`, `load <domain> <name>`, `list <domain> presets`, `inspect <domain> preset <name>`, `delete <domain> preset <name>`.
+- For `frontiers`, `challenges`, `bans`, `pins`, and `starting tiles`: `save <domain> as <name>`, `load <domain> <name>`, `list <domain> presets`, `inspect <domain> preset <name>`, `delete <domain> preset <name>`.
 
 Use the in-game `help` for argument validation, dynamically available catalogs, and additional registered operations. Old `seed set`, `select frontier`, `challenge ...`, `list banlists`, and `activate tileset` forms are not canonical in v0.3.0.
 
@@ -44,6 +59,6 @@ Use the in-game `help` for argument validation, dynamically available catalogs, 
 - Ban and pin commands reject direct conflicts; loading conflicting presets is rejected without replacing the current configuration.
 - Existing foe bans apply to the regular-wave foe catalog; final-wave bans use the separate wave catalog. Native availability and choice-slot constraints also apply to pins.
 
-### Blueprint Bag
+### Command scripts
 
-Optional, default-off QoL feature. See [Blueprint Bag](blueprint-bag.md) for controls and persistence. Enable with `enable qol blueprint-bag`; disable with `disable qol blueprint-bag`.
+Place plain-text `.tdscript` files in `UserData/TowerDominionToolkit/Scripts/`. Use one canonical command per line; blank lines and full-line `#` comments are ignored. `list script`, `load script <name>`, `set startup script <name>`, `status startup script`, and `set startup script off` control execution. Startup selection persists in `startup-selection.txt` and executes once after catalog readiness. A failed line stops execution; earlier changes are not rolled back. Nested execution is rejected. Limit: 64 KiB and 500 lines. Names use ASCII letters, digits, hyphens and underscores. Startup selection does not execute immediately; use load for that. Scripts are local user configuration, not OS shell scripts.

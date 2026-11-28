@@ -14,7 +14,7 @@ internal static class BlueprintBagWheelPatch
         __state = null;
         try
         {
-            if (!BlueprintBagPanel.CapturesWheel()) return;
+            if (!BlueprintBagPanel.CapturesWheel() && !RunProfilePanel.CapturesWheel()) return;
             __state = __instance.isMouseWheelFrozen;
             __instance.isMouseWheelFrozen = true;
         }

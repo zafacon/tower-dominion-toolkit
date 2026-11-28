@@ -15,6 +15,7 @@ public sealed class GameplayRules
         new GameplayRuleDescriptor("full-discovery", "Full Discovery", "Guarantee neutral discoveries on eligible tiles and exclude doctrines and random neutral buildings whose sole benefit is Discovery. Mutually exclusive with No Discovery."),
         new GameplayRuleDescriptor("no-duplicate-rewards", "No Duplicate Rewards", "Prevent the same random blueprint or doctrine from appearing more than once within a single reward-choice bundle."),
         new GameplayRuleDescriptor("abundant-tiles", "Abundant Tiles", "Make every round a tile-placement round; native nest placements remain the single placement for their round."),
+        new GameplayRuleDescriptor("smackabichmob", "Smackabichmob", "Optional B1 Endless boss: one HP-scaled Threat Majoris per wave from the configured start, consuming invasion budget and taking the longest eligible road."),
         new GameplayRuleDescriptor("neutral-tile-preview", "Neutral Tile Preview", "Show the neutral at its exact eventual tile position while placing a zone.")
     };
 
