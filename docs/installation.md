@@ -11,7 +11,7 @@
 1. Close Tower Dominion.
 2. Download the versioned MelonLoader ZIP from the Toolkit release.
 3. Extract the ZIP into the game's installation directory, merging its `Mods/` and `UserLibs/` folders. Do not copy the ZIP itself into `Mods/`.
-4. Start the game. The main menu should display the installed Toolkit version (matching the installed release, e.g. `TK: 0.4.0`).
+4. Start the game. The main menu should display the installed Toolkit version (matching the installed release, e.g. `TK: 0.4.1`).
 5. Press backtick (`\``) to open the console; run `status toolkit` and `help`.
 
 **All five DLLs must be updated together.** The main mod is `Mods/TowerDominionToolkit.dll`; the dependencies are `UserLibs/TowerDominion.Toolkit.Model.dll`, `TowerDominion.Toolkit.Modules.dll`, `TowerDominion.Toolkit.Runtime.dll`, and `TowerDominion.Toolkit.Rng.dll`.

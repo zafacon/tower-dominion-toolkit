@@ -193,11 +193,35 @@ internal static class CorrectiveNeutralRerollBoundaryPatch
     }
 }
 
+[HarmonyPatch(typeof(PlaceTheNewZoneContext), nameof(PlaceTheNewZoneContext.OnZoneBasementHoverIn))]
+internal static class NeutralInteractiveHoverScope
+{
+    [ThreadStatic] internal static nint Basement;
+    private static void Prefix(ZoneBasement zoneBasement, out nint __state)
+    {
+        __state = Basement;
+        Basement = zoneBasement?.Pointer ?? IntPtr.Zero;
+    }
+    private static Exception? Finalizer(Exception? __exception, nint __state)
+    {
+        Basement = __state;
+        return __exception;
+    }
+}
+
 [HarmonyPatch(typeof(ZoneBasement), nameof(ZoneBasement.AddZonePreview))]
 internal static class NeutralPreviewAttachProbe
 {
     private static void Postfix(ZoneBasement __instance, Zone preview)
     {
+        // AddZonePreview is also used by automatic flat drops and forced
+        // dead-end/pit creation. Only the interactive hover call owns a
+        // corrective preview; native automatic registrations remain untouched.
+        if (NeutralInteractiveHoverScope.Basement != __instance.Pointer)
+        {
+            NeutralPreviewProbe.Log("automatic-preview", $"basement={__instance.Pointer} zone={preview?.ZoneId?.name}; native only");
+            return;
+        }
         NeutralPreviewProbe.CurrentPreview = preview;
         NeutralPreviewProbe.Log("preview", $"basement={__instance.Pointer} zone={preview?.ZoneId?.name} angle={preview?.Angle:F0} hostZonePos=({__instance.ZonePos?.X},{__instance.ZonePos?.Y}) previewPos={NeutralPreviewProbe.Position(preview?.transform)}");
         try
@@ -239,7 +263,18 @@ internal static class NeutralPreviewPostRegisterProbe
 {
     private static void Prefix(ZoneBasement __instance)
     {
-        if (NeutralPreviewCommitProbe.ClickBasement != __instance.Pointer) return;
+        if (NeutralPreviewCommitProbe.ClickBasement != __instance.Pointer)
+        {
+            if (NeutralPreviewProbe.Pending?.Basement == __instance.Pointer &&
+                !CorrectiveNeutralPlacement.IsCommitted)
+            {
+                NeutralPreviewProbe.DestroyVisualPreview();
+                NeutralPreviewProbe.Pending = null;
+                CorrectiveNeutralPlacement.Complete();
+                NeutralPreviewProbe.Log("automatic-register", "cleared stale interactive preview");
+            }
+            return;
+        }
         NeutralPreviewProbe.DestroyVisualPreview();
         try
         {

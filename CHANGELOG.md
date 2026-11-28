@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.1] — Automatic placement and B1 road hotfixes
+
+- Prevent automatic flat and pit registrations from creating orphaned corrective neutral previews. Preserve native automatic placement and Discovery behavior.
+- Enforce Smackabichmob's longest eligible road at the actual spawn request, even when native path selection overrides its allocation. No B1 balance changes.
+- Live tests covered both automatic placement types and B1 waves 59–61. A different-road takeover and exceptional fallback remain untested.
+
 ## [0.4.0] — Run analysis, optional B1 balance and gameplay tools
 
 Includes the three 0.4.0 prereleases below.

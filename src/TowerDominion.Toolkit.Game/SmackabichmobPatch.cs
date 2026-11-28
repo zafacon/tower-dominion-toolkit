@@ -34,6 +34,22 @@ internal static class SmackabichmobPatch
         settings.Validate();
         return settings;
     }
+    internal static (int Index, int Length) LongestEligibleRoad(EnemySwarmData data)
+    {
+        var paths = MonoSingleton<PathsManager>.Instance?.Paths;
+        if (paths == null) return (-1, -1);
+        int best = -1, length = -1;
+        for (int i = 0; i < paths.Count; i++)
+        {
+            var p = paths[i];
+            if (p == null || p.IsRemoved || p.Tiles == null ||
+                !data.IsSupportedNestZoneType(p.nestZoneName)) continue;
+            if (p.Tiles.Count <= length) continue;
+            best = i; length = p.Tiles.Count;
+        }
+        return (best, length);
+    }
+
     private static bool Prefix(EnemySwarmService __instance, ref int invasionScore, ref Swarms __result, out Plan? __state)
     {
         Pending = null; __state = null;
@@ -54,16 +70,7 @@ internal static class SmackabichmobPatch
                 if (data != null) break;
             }
             if (data == null || threat == null || CharacterData.ResourceLoadEnemy(Id) == null) throw new InvalidOperationException("FW02 template unavailable.");
-            var paths = MonoSingleton<PathsManager>.Instance?.Paths;
-            if (paths == null) throw new InvalidOperationException("No paths.");
-            int best = -1, length = -1;
-            for (int i = 0; i < paths.Count; i++)
-            {
-                var p = paths[i];
-                if (p == null || p.IsRemoved || p.Tiles == null || !data.IsSupportedNestZoneType(p.nestZoneName)) continue;
-                if (p.Tiles.Count <= length) continue;
-                best = i; length = p.Tiles.Count;
-            }
+            var (best, length) = LongestEligibleRoad(data);
             if (best < 0) throw new InvalidOperationException("No eligible FW02 road.");
             var indices = new Il2CppSystem.Collections.Generic.List<int>(); indices.Add(best);
             var entry = new SwarmEntry(data, indices, threat, 0f);
@@ -86,6 +93,39 @@ internal static class SmackabichmobPatch
         if (__state.Remaining == 0) __instance.lastInvasionScoreLost = 0;
         Pending = __state;
         RunProfileTracker.BossApplied(__state.Settings);
+    }
+}
+
+// Native spawn-position skills can override the allocation's path indices.
+// Correct the actual FW02 spawn request, preserving native path RNG consumption
+// and keeping the spawn dot at the selected road's entrance.
+[HarmonyPatch(typeof(EntityManager), nameof(EntityManager.SpawnCharacter))]
+internal static class SmackabichmobRoadPatch
+{
+    private static void Prefix(string characterId, ref TilePath path, ref float dotIndex,
+        GameEntity parentEntity, bool isEnemy)
+    {
+        var plan = SmackabichmobPatch.Pending;
+        if (plan == null || characterId != SmackabichmobPatch.Id || !isEnemy ||
+            parentEntity != null || Services.GameRoundService?.RoundIndex + 1 != plan.Wave) return;
+        try
+        {
+            var (index, length) = SmackabichmobPatch.LongestEligibleRoad(plan.Entry.Item1);
+            var paths = MonoSingleton<PathsManager>.Instance?.Paths;
+            if (index < 0 || paths == null || length <= 0)
+                throw new InvalidOperationException("No eligible boss road at spawn.");
+            var selected = paths[index];
+            int originalLength = path?.Tiles?.Count ?? -1;
+            bool changed = path == null || path.Pointer != selected.Pointer;
+            path = selected;
+            dotIndex = length;
+            MelonLogger.Msg($"[Smackabichmob] spawn road wave={plan.Wave} index={index} tiles={length} nativeTiles={originalLength} corrected={changed} dot={dotIndex}");
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[Smackabichmob] spawn road fallback: {ex.Message}");
+            RunProfileTracker.Intervention("Smackabichmob road fallback", ex.Message);
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-# Console commands — v0.4.0
+# Console commands — v0.4.1
 
 Open the console with backtick (`\``). Use `help`, `help <verb>`, `help <domain>`, or `help <verb> <domain>` for the live registered syntax. Tab completion uses the same command registry.
 
